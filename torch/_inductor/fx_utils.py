@@ -192,17 +192,11 @@ class FakeTensorUpdater:
 
             return False
 
-        def should_process_node(node):
-            # node.target for nodes returning true from this function
-            # are called under fake mode and does not work for inductor
-            # lowerings. We check if the node.target is an aten operator
-            # or operator.getitem which is used when returning multiple
-            # tensors from an op.
-            return node.op == "call_function" and (
-                isinstance(node.target, torch._ops.OpOverload)
-                or node.target == operator.getitem
-                or node.target
-                == torch._inductor.fx_passes.reinplace._generalized_scatter
+        def should_process_node(node: torch.fx.Node) -> bool:
+            # node.target will called with FakeTensor arguments, which is not supported
+            # by Inductor lowerings
+            return callable(node.target) and not getattr(
+                node.target, "_inductor_lowering_function", False
             )
 
         to_process = OrderedSet[int]()
@@ -223,6 +217,7 @@ class FakeTensorUpdater:
             is_valid, args, kwargs = get_fake_args_kwargs(node)
             if not is_valid:
                 continue
+
             with V.fake_mode, enable_python_dispatcher():
                 new_fake_tensor = node.target(*args, **kwargs)
 
