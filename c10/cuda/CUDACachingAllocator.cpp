@@ -2995,8 +2995,9 @@ class DeviceCachingAllocator {
           --it;
         }
         if (!(*cur)->expandable_segment_) {
+          size_t block_size = (*cur)->size;
           release_block(*cur, context);
-          totalReleased += (*cur)->size;
+          totalReleased += block_size;
         }
         if (is_first) {
           break;
