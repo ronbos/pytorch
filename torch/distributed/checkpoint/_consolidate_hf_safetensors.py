@@ -5,7 +5,6 @@ import glob
 import json
 import logging
 import math
-import mmap
 import os
 import struct
 import time
@@ -17,7 +16,6 @@ from torch import distributed as dist
 from torch.distributed.checkpoint._hf_utils import (
     _gen_file_name,
     _get_dcp_custom_metadata,
-    _get_dtype,
     _get_safetensors_file_metadata,
     _metadata_fn,
     DATA_OFFSETS_KEY,
@@ -95,6 +93,9 @@ def _parse_input_metadata(
     Raises:
         ValueError: If no DCP custom metadata is found in a safetensors file
     """
+
+    from safetensors.torch import _getdtype  # type: ignore[import]
+
     # Dictionary to track the full size of each tensor across all shards
     fqn_to_size_mapping: dict[str, tuple[list[int], str]] = {}
 
@@ -133,7 +134,7 @@ def _parse_input_metadata(
             if fqn in output_data.fqn_data:
                 output_data.fqn_data[fqn] = _FqnData(
                     shape_in_file=tensor_size,
-                    dtype_size=torch.finfo(_get_dtype(dtype_str)).bits
+                    dtype_size=torch.finfo(_getdtype(dtype_str)).bits
                     // 8,  # Convert bits to bytes
                     dtype_str=dtype_str,
                 )
@@ -197,12 +198,7 @@ def _write_metadata(
             output_data.metadata_size = f.tell()
 
 
-def _read_tensor_data_mmap(
-    file_path: str,
-    start_offset: int,
-    end_offset: int,
-    metadata_size: int,
-) -> bytes:
+def _read_tensor_data(file_path: str, fqn: str) -> bytes:
     """
     Read tensor data from a safetensors file using memory mapping for efficiency.
 
@@ -215,12 +211,12 @@ def _read_tensor_data_mmap(
     Returns:
         Raw tensor data as bytes
     """
-    # Use mmap for efficient access
-    with open(file_path, "rb") as f:
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            absolute_start = metadata_size + start_offset
-            absolute_end = metadata_size + end_offset
-            return bytes(mm[absolute_start:absolute_end])
+
+    from safetensors import safe_open  # type: ignore[import]
+    from safetensors.torch import _tobytes  # type: ignore[import]
+
+    with safe_open(file_path, framework="pt") as f:
+        return _tobytes(f.get_tensor(fqn), fqn)
 
 
 def _process_output_file(
@@ -257,21 +253,16 @@ def _process_output_file(
             # Process each input safetensors file
             for safetensors_file in input_files_data.keys():
                 file_metadata = input_files_data[safetensors_file].metadata
-                input_metadata_size = input_files_data[safetensors_file].metadata_size
 
                 if tensor_fqn not in file_metadata.keys():
                     continue
 
                 metadata = file_metadata[tensor_fqn]
 
-                data_offsets = metadata[DATA_OFFSETS_KEY]
-
                 # Use memory mapping to read tensor data efficiently
-                data_to_write = _read_tensor_data_mmap(
+                data_to_write = _read_tensor_data(
                     safetensors_file,
-                    data_offsets[0],
-                    data_offsets[1],
-                    input_metadata_size,
+                    tensor_fqn,
                 )
 
                 # Get the offsets of this tensor shard within the full tensor
